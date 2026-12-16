@@ -317,21 +317,22 @@ const MEETING_WEEKS=[
   {d:'2027-12-27',r:[[39,1,4]]}
 ];
 
-function meetingWeekFor(dateStr){
-  // find the week whose Monday is the latest Monday <= dateStr
-  let best=null;
-  for(const w of MEETING_WEEKS){
-    if(w.d<=dateStr) best=w;
-    else break;
+function meetingWeekForPrep(dateStr){
+  /* Preparation window Fri–Tue maps to the upcoming meeting week.
+     Fri/Sat/Sun → next Monday's week
+     Mon/Tue → this Monday's week
+     Wed/Thu → no daily portion */
+  const day=new Date(dateStr+'T12:00:00').getDay(); // 0=Sun .. 5=Fri 6=Sat
+  let targetMon;
+  if(day===5||day===6||day===0){ // Fri, Sat, Sun → next Monday
+    const add=day===0?1:(8-day); // Fri+3, Sat+2, Sun+1
+    targetMon=addDays(dateStr,add);
+  }else if(day===1||day===2){ // Mon, Tue → this Monday
+    targetMon=day===1?dateStr:addDays(dateStr,-1);
+  }else{
+    return null;
   }
-  // if more than 6 days after Monday, still this week (meeting is midweek)
-  if(best){
-    const mon=new Date(best.d+'T12:00:00');
-    const cur=new Date(dateStr+'T12:00:00');
-    const diff=(cur-mon)/86400000;
-    if(diff>6) return null; // past the week
-  }
-  return best;
+  return MEETING_WEEKS.find(w=>w.d===targetMon)||null;
 }
 
 function expandRefs(r){
@@ -344,19 +345,17 @@ function expandRefs(r){
 }
 
 function meetingPortion(dateStr, mode){
-  const w=meetingWeekFor(dateStr);
+  const w=meetingWeekForPrep(dateStr);
   if(!w||!w.r) return null;
   const all=expandRefs(w.r);
   if(!all.length) return null;
   if(mode==='weekly') return {keys:all, label:'Чтение на эту неделю', week:w};
-  // daily: Fri(5) .. Tue(2)
-  const day=new Date(dateStr+'T12:00:00').getDay(); // 0=Sun .. 5=Fri 6=Sat
-  // map: Fri=0, Sat=1, Sun=2, Mon=3, Tue=4
+  // daily: Fri(5) .. Tue(2) — evenly distribute chapters
+  const day=new Date(dateStr+'T12:00:00').getDay();
   const map={5:0,6:1,0:2,1:3,2:4};
   if(!(day in map)) return null;
   const idx=map[day];
   const n=all.length;
-  // distribute chapters as evenly as possible over 5 days
   const base=Math.floor(n/5), extra=n%5;
   let start=0;
   for(let i=0;i<idx;i++) start += base + (i<extra?1:0);
