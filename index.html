@@ -344,24 +344,66 @@ function expandRefs(r){
   return keys;
 }
 
+function estVerses(k){
+  /* приблизительное число стихов по объёму текста */
+  return Math.max(1, Math.round(wOf(k)/28));
+}
+
 function meetingPortion(dateStr, mode){
   const w=meetingWeekForPrep(dateStr);
   if(!w||!w.r) return null;
   const all=expandRefs(w.r);
   if(!all.length) return null;
-  if(mode==='weekly') return {keys:all, label:'Чтение на эту неделю', week:w};
-  // daily: Fri(5) .. Tue(2) — evenly distribute chapters
+  if(mode==='weekly'){
+    return {keys:all, label:'Чтение на эту неделю', rangeText:meetingLabel(all), week:w};
+  }
+  /* daily: Fri..Tue — равномерно по объёму (стихи) */
   const day=new Date(dateStr+'T12:00:00').getDay();
   const map={5:0,6:1,0:2,1:3,2:4};
   if(!(day in map)) return null;
   const idx=map[day];
-  const n=all.length;
-  const base=Math.floor(n/5), extra=n%5;
-  let start=0;
-  for(let i=0;i<idx;i++) start += base + (i<extra?1:0);
-  const count=base + (idx<extra?1:0);
-  if(count===0) return null;
-  return {keys:all.slice(start,start+count), label:'Чтение к собранию', week:w};
+  /* развернуть в «стиховые» единицы по главам */
+  const units=[]; /* {k, vFrom, vTo, verses} */
+  all.forEach(k=>{
+    const v=estVerses(k);
+    units.push({k, vFrom:1, vTo:v, verses:v});
+  });
+  const total=units.reduce((a,u)=>a+u.verses,0);
+  if(!total) return null;
+  /* границы дней по кумулятивным стихам */
+  const dayEnds=[];
+  let acc=0;
+  for(let i=0;i<5;i++){
+    const target=Math.round(total*(i+1)/5);
+    dayEnds.push(Math.max(acc+1, target)); /* at least progress */
+    acc=dayEnds[i];
+  }
+  dayEnds[4]=total; /* last day takes the rest */
+  const starts=[0];
+  for(let i=0;i<4;i++) starts.push(dayEnds[i]);
+  const fromU=starts[idx], toU=dayEnds[idx];
+  if(fromU>=toU && idx>0) return null;
+  /* собрать ключи и текстовый диапазон стихов */
+  let cursor=0;
+  const keys=[], parts=[];
+  units.forEach(u=>{
+    const u0=cursor, u1=cursor+u.verses;
+    cursor=u1;
+    const overlapFrom=Math.max(u0, fromU), overlapTo=Math.min(u1, toU);
+    if(overlapFrom>=overlapTo) return;
+    keys.push(u.k);
+    const vf=u.vFrom+(overlapFrom-u0);
+    const vt=u.vFrom+(overlapTo-u0)-1;
+    const nm=BOOKS[bookOf(u.k)-1][0];
+    const ch=chOf(u.k);
+    if(vf===1 && vt>=u.vTo) parts.push(nm+' '+ch);
+    else if(vf===vt) parts.push(nm+' '+ch+':'+vf);
+    else parts.push(nm+' '+ch+':'+vf+'—'+vt);
+  });
+  if(!keys.length) return null;
+  /* сжать подряд идущие полные главы одного книги в диапазон */
+  const rangeText=parts.join('; ');
+  return {keys:[...new Set(keys)], label:'Чтение к собранию', rangeText, week:w};
 }
 
 function meetingLabel(keys){
@@ -373,7 +415,7 @@ function meetingLabel(keys){
     byBook[b].push(c);
   });
   return Object.keys(byBook).map(b=>{
-    const chs=byBook[b].sort((a,b)=>a-b);
+    const chs=byBook[b].sort((a,c)=>a-c);
     let s=BOOKS[b-1][0]+' ';
     let i=0;
     while(i<chs.length){
@@ -567,14 +609,14 @@ function validSaved(o){
   const p=o&&o.plan;
   return !!(p&&SCOPE_RANGE[p.scope]&&(p.order==='canon'||p.order==='chrono')&&typeof p.pace==='number'&&p.pace>0&&/^\d{4}-\d\d-\d\d$/.test(p.startDate)&&typeof p.startKey==='number'&&Array.isArray(o.read));
 }
-function adopt(o){const rd=new Set(o.read.filter(Number.isFinite)),mp=migratePlan(o.plan,rd,todayStr());return {savedAt:o.savedAt||0,isDefault:false,vid:new Set((Array.isArray(o.vid)?o.vid:[]).filter(Number.isFinite)),log:new Set((Array.isArray(o.log)?o.log:[]).filter(x=>/^\d{4}-\d\d-\d\d$/.test(x))),badges:(o.badges&&typeof o.badges==='object')?Object.assign({},o.badges):{},plan:Object.assign({},mp,{skips:[...new Set((Array.isArray(mp.skips)?mp.skips:[]).filter(s=>/^\d{4}-\d\d-\d\d$/.test(s)))].sort()}),read:rd,link:o.link==='app'?'app':'web',meetingMode:(o.meetingMode==='weekly'||o.meetingMode==='daily')?o.meetingMode:'off'}}
+function adopt(o){const rd=new Set(o.read.filter(Number.isFinite)),mp=migratePlan(o.plan,rd,todayStr());return {savedAt:o.savedAt||0,isDefault:false,vid:new Set((Array.isArray(o.vid)?o.vid:[]).filter(Number.isFinite)),log:new Set((Array.isArray(o.log)?o.log:[]).filter(x=>/^\d{4}-\d\d-\d\d$/.test(x))),badges:(o.badges&&typeof o.badges==='object')?Object.assign({},o.badges):{},plan:Object.assign({},mp,{skips:[...new Set((Array.isArray(mp.skips)?mp.skips:[]).filter(s=>/^\d{4}-\d\d-\d\d$/.test(s)))].sort()}),read:rd,link:'app',meetingMode:(o.meetingMode==='daily')?'daily':'weekly'}}
 function defaultState(){
-  return {savedAt:0,isDefault:true,read:new Set(),vid:new Set(),log:new Set(),badges:{},link:'web',meetingMode:'off',
+  return {savedAt:0,isDefault:true,read:new Set(),vid:new Set(),log:new Set(),badges:{},link:'app',meetingMode:'weekly',
     plan:mkPlan({scope:'all',order:'canon',days:365,stretch:false,startDate:todayStr(),startKey:key(1,1)})};
 }
 let S=(function(){const o=lsGet();return validSaved(o)?adopt(o):defaultState()})();
 if(!S.isDefault)lsSet(ser());
-function ser(){return {v:2,savedAt:S.savedAt,plan:S.plan,read:[...S.read].sort((a,b)=>a-b),vid:[...S.vid].sort((a,b)=>a-b),log:[...S.log].sort(),badges:S.badges,link:S.link,meetingMode:S.meetingMode||'off'}}
+function ser(){return {v:2,savedAt:S.savedAt,plan:S.plan,read:[...S.read].sort((a,b)=>a-b),vid:[...S.vid].sort((a,b)=>a-b),log:[...S.log].sort(),badges:S.badges,link:'app',meetingMode:S.meetingMode==='daily'?'daily':'weekly'}}
 const remote={doc:null,timer:null,busy:false,dirty:false,on:false};
 function touch(){S.savedAt=Date.now();S.isDefault=false;lsSet(ser());scheduleRemote()}
 function scheduleRemote(){if(!remote.doc)return;clearTimeout(remote.timer);remote.timer=setTimeout(flush,900)}
@@ -602,7 +644,7 @@ async function initRemote(){
 }
 
 /* ---------- UI state ---------- */
-const ui={tab:'today',ahead:0,showAllCarried:false,openDay:null,draft:null,confirmReset:false,day:todayStr(),skipDate:'',skipMsg:'',toast:null,showBadges:false,remTime:(function(){try{return localStorage.getItem('bible-rem-time')||'20:00'}catch(e){return '20:00'}})()};
+const ui={tab:'today',ahead:0,showAllCarried:false,openDay:null,draft:null,confirmReset:false,day:todayStr(),skipDate:'',skipMsg:'',toast:null,showBadges:false,showMeeting:false,remTime:(function(){try{return localStorage.getItem('bible-rem-time')||'20:00'}catch(e){return '20:00'}})()};
 const ICON_CHECK='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const ICON_GO='<svg class="go" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8"/></svg>';
 
@@ -610,7 +652,7 @@ function chRow(k,tag){
   const done=S.read.has(k),t=title(k);
   return '<div class="ch'+(done?' is-done':'')+'">'+
     '<button class="ck" data-a="toggle" data-k="'+k+'" aria-pressed="'+done+'" aria-label="'+(done?'Снять отметку: ':'Отметить прочитанным: ')+t+'"><i>'+ICON_CHECK+'</i></button>'+
-    '<a class="nm" href="'+href(k,S.link)+'" target="_blank" rel="noopener"><span class="t">'+t+'</span>'+(tag?'<span class="tag">'+tag+'</span>':'')+'</a>'+ICON_GO+'</div>';
+    '<a class="nm" href="'+href(k,'app')+'" target="_blank" rel="noopener"><span class="t">'+t+'</span>'+(tag?'<span class="tag">'+tag+'</span>':'')+'</a>'+ICON_GO+'</div>';
 }
 
 /* ---------- Today ---------- */
@@ -618,7 +660,7 @@ function vidRow(b){
   const done=S.vid.has(b),nm=BOOKS[b-1][0];
   return '<div class="ch vid'+(done?' is-done':'')+'">'+
     '<button class="ck" data-a="vid" data-b="'+b+'" aria-pressed="'+done+'" aria-label="'+(done?'Снять отметку: знакомство с книгой ':'Отметить: знакомство с книгой ')+nm+'"><i>'+ICON_CHECK+'</i></button>'+
-    '<a class="nm" href="'+vidHref(b,S.link)+'" target="_blank" rel="noopener"><span class="t">Знакомство с книгой: '+nm+'</span><span class="tag">4 мин</span></a>'+ICON_GO+'</div>';
+    '<a class="nm" href="'+vidHref(b,'app')+'" target="_blank" rel="noopener"><span class="t">Знакомство с книгой: '+nm+'</span><span class="tag">4 мин</span></a>'+ICON_GO+'</div>';
 }
 const rowsFor=(k,tag)=>(chOf(k)===1?vidRow(bookOf(k)):'')+chRow(k,tag);
 function markVids(keys){keys.forEach(k=>{if(chOf(k)===1)S.vid.add(bookOf(k))})}
@@ -692,19 +734,21 @@ function todayView(){
   if(m.skipped&&!complete){
     h+='<div class="note ok"><p><b>Сегодня вы готовитесь к встрече.</b> Новые главы не добавляются, график сдвинулся на день. Серия дней не прерывается.</p><div class="row"><button class="btn" data-a="unskip" data-date="'+m.t+'">Вернуть день</button></div></div>';
   }
-  /* Meeting Bible reading (additive, does not affect personal plan) */
-  const mm=S.meetingMode||'off';
+  /* Meeting Bible reading (additive; marking it counts as reading day via mark()) */
+  const mm=S.meetingMode==='daily'?'daily':'weekly';
   let meet=null;
   if(mm==='daily'){
     meet=meetingPortion(m.t,'daily');
-  }else if(mm==='weekly' && m.skipped){
+  }else if(mm==='weekly' && (m.skipped || ui.showMeeting)){
     meet=meetingPortion(m.t,'weekly');
   }
   if(meet&&meet.keys.length){
     const rowsM=meet.keys.map(k=>rowsFor(k,'к собранию'));
-    h+='<section class="card" aria-label="Чтение к собранию"><div class="cardhd"><h2>'+meet.label+'</h2><span class="muted small">'+meetingLabel(meet.keys)+'</span></div>'+
+    const range=meet.rangeText||meetingLabel(meet.keys);
+    h+='<section class="card" aria-label="Чтение к собранию"><div class="cardhd"><h2>'+meet.label+'</h2></div>'+
+      (range?'<p class="small" style="padding:0 20px 8px;font-weight:600">'+range+'</p>':'')+
       rowsM.join('')+
-      '<div class="foot"><p class="small muted">Из расписания рабочей тетради. Не входит в личный график.</p></div></section>';
+      '<div class="foot"><p class="small muted">Из расписания рабочей тетради. Отметьте прочитанное — день засчитается.</p></div></section>';
   }
   const th=Math.max(6,Math.ceil(D.avg)*2);
   if(!complete&&m.carried.length>th){
@@ -725,7 +769,7 @@ function todayView(){
     h+='<section class="card" aria-label="Чтение на сегодня"><div class="cardhd"><h2>На сегодня</h2><span class="muted small">'+(vis.length?chWord(vis.length):'')+'</span></div>';
     if(!vis.length)h+='<div class="foot"><p class="muted">'+(m.skipped?'Сегодня без новых глав.':'Сегодня чтение не запланировано.')+'</p></div>';
     else h+=rows.join('');
-    h+='<div class="foot">'+(unreadVis?'<button class="btn pri" data-a="allToday">Отметить всё прочитанным</button>':(m.skipped?'':'<span class="tag ok">Всё прочитано</span>'))+(m.dd>=0&&nextLbl?'<button class="btn" data-a="ahead">Добавить: '+nextLbl+'</button>':'')+'</div>'+(!m.skipped&&m.dd>=0&&m.dd<D.totalDays?'<div class="foot"><button class="btn ghost" data-a="skipToday">Сегодня готовлюсь к встрече</button></div>':'')+'</section>';
+    h+='<div class="foot">'+(unreadVis?'<button class="btn pri" data-a="allToday">Отметить всё прочитанным</button>':(m.skipped?'':'<span class="tag ok">Всё прочитано</span>'))+(m.dd>=0&&nextLbl?'<button class="btn" data-a="ahead">Добавить: '+nextLbl+'</button>':'')+'</div>'+((S.meetingMode!=='daily')&&!ui.showMeeting&&m.dd>=0?'<div class="foot"><button class="btn ghost" data-a="showMeeting">Сегодня готовлюсь к встрече</button></div>':'')+'</section>';
   }
   const pct=D.R.length?Math.round(m.readCount/D.R.length*100):0;
   const unreadAll=D.R.length-m.readCount;
@@ -769,7 +813,7 @@ function schedView(){
     else st=rc?'<span class="small">'+rc+'/'+keys.length+'</span>':'';
     h+='<div class="dw"><button class="day'+cls+(isToday?' today':'')+'"'+(isToday?' id="d-today"':'')+' data-a="openDay" data-dd="'+date+'" aria-expanded="'+isOpen+'">'+dateBox+'<span class="lb">'+label(keys)+(keys.some(k=>chOf(k)===1)?' <span class="muted">· знакомство</span>':'')+'</span><span class="st">'+st+'</span></button>';
     if(isOpen){
-      h+='<div class="dayx">'+keys.map(k=>rowsFor(k)).join('')+((all&&!canSkip)?'':'<div class="foot">'+(all?'':'<button class="btn pri" data-a="dayAll" data-dd="'+dd+'">Отметить день прочитанным</button>')+(canSkip?'<button class="btn ghost" data-a="skipDay" data-date="'+date+'">В этот день готовлюсь к встрече</button>':'')+'</div>')+'</div>';
+      h+='<div class="dayx">'+keys.map(k=>rowsFor(k)).join('')+((all&&!canSkip)?'':'<div class="foot">'+(all?'':'<button class="btn pri" data-a="dayAll" data-dd="'+dd+'">Отметить день прочитанным</button>')+'</div>')+'</div>';
     }
     h+='</div>';
     dd++;
@@ -804,6 +848,10 @@ function planView(){
   const books=[...new Set(seq.map(bookOf))].sort((x,y)=>x-y);
   const seg=(act,cur,items)=>'<div class="seg" role="group">'+items.map(([v,l])=>'<button data-a="'+act+'" data-v="'+v+'" aria-pressed="'+(cur===v)+'">'+l+'</button>').join('')+'</div>';
   let h='<header class="hd"><div class="eyebrow">Настройки</div><h1>План чтения</h1><p class="planline">Сейчас: '+planName(S.plan)+'</p></header>';
+  const mm=S.meetingMode==='daily'?'daily':'weekly';
+  h+='<section class="card pad stack"><h2>Подготовка к собранию</h2><p class="small muted">Чтение Библии из рабочей тетради «Наша христианская жизнь и служение». Не влияет на ваш личный график.</p>'+
+    seg('meetingMode',mm,[['weekly','1 раз в неделю'],['daily','По частям пт–вт']])+
+    '<p class="small muted">«1 раз в неделю» — кнопка «готовлюсь к встрече» показывает главы недели. «По частям» — с пятницы по вторник на «Сегодня» появляется порция (с указанием стихов).</p></section>';
   h+='<section class="card pad stack"><div class="fld"><span class="lab">Быстрый выбор</span><div class="presets">'+
     PRESETS.map((p,i)=>'<button class="pre" data-a="preset" data-i="'+i+'" aria-pressed="'+(p.scope===d.scope&&p.order===d.order&&p.days===d.days)+'">'+p.n+'</button>').join('')+'</div></div>'+
     '<div class="fld"><span class="lab">Что читать</span>'+seg('scope',d.scope,[['all','Вся Библия'],['heb','Еврейские'],['gr','Греческие']])+'</div>'+
@@ -819,19 +867,10 @@ function planView(){
     '<label class="chk"><input id="f-keep" type="checkbox"'+(d.keepRead?' checked':'')+'><span>Сохранить отметки о прочитанном</span></label>'+
     '<div class="pv" id="pv">'+pvHtml()+'</div>'+
     '<div class="row"><button class="btn pri" data-a="save">Сохранить план</button></div></section>';
-  const fut=skipList(S.plan).filter(x=>x>=todayStr());
-  h+='<section class="card pad stack"><h2>Дни без чтения</h2><p class="small muted">Например, дни подготовки к встрече. В эти дни главы не прибавляются, график сдвигается на следующий день.</p>'+
-    (fut.length?'<div class="chips">'+fut.map(x=>'<span class="chip">'+fmtD(x,{day:'numeric',month:'short'})+'<button data-a="unskip" data-date="'+x+'" aria-label="Вернуть день '+x+'">×</button></span>').join('')+'</div>':'<p class="small muted">Пока нет.</p>')+
-    '<div class="fld"><label for="f-skip">Добавить день</label><div class="two"><input class="inp" id="f-skip" type="date" value="'+ui.skipDate+'" min="'+todayStr()+'"><button class="btn" data-a="addSkip">Добавить</button></div>'+(ui.skipMsg?'<p class="small" style="color:var(--carry)">'+ui.skipMsg+'</p>':'')+'</div></section>';
   h+='<section class="card pad stack"><h2>Напоминание</h2><p class="small muted">Ежедневное событие в Календаре устройства с уведомлением. Время задаётся на каждом устройстве отдельно.</p>'+
     '<div class="fld"><label for="f-rem">Время</label><div class="two"><input class="inp" id="f-rem" type="time" value="'+ui.remTime+'"><button class="btn" data-a="remind">Добавить в Календарь</button></div></div></section>';
-  h+='<section class="card pad stack"><h2>Ссылки на Библию</h2><p class="small muted">Главы открываются в Священном Писании в переводе «Новый мир» (учебное издание) на русском языке.</p>'+
-    seg('link',S.link,[['web','Через jw.org'],['app','Напрямую в приложение']])+
-    '<p class="small muted">Обычная ссылка открывает JW Library, если приложение установлено. Если вместо него открывается браузер, включите прямую ссылку.</p></section>';
-  const mm=S.meetingMode||'off';
-  h+='<section class="card pad stack"><h2>Подготовка к собранию</h2><p class="small muted">Чтение Библии из рабочей тетради «Наша христианская жизнь и служение». Не влияет на ваш личный график.</p>'+
-    seg('meetingMode',mm,[['off','Не показывать'],['weekly','1 раз в неделю'],['daily','По частям пт–вт']])+
-    '<p class="small muted">«1 раз в неделю» — при нажатии «готовлюсь к встрече» показываются главы этой недели. «По частям» — с пятницы по вторник на «Сегодня» появляется порция глав.</p></section>';
+
+
   h+='<section class="card pad stack"><h2>Данные</h2><p class="small muted">'+(remote.on?'Прогресс сохраняется в вашей учётной записи и доступен на других устройствах.':'Прогресс хранится только на этом устройстве.')+'</p>'+
     (ui.confirmReset?'<div class="row"><button class="btn warn" data-a="resetDo">Да, снять все отметки</button><button class="btn" data-a="resetNo">Отмена</button></div>':'<div class="row"><button class="btn" data-a="resetAsk">Снять все отметки о прочитанном</button></div>')+'</section>';
   return h;
@@ -861,7 +900,7 @@ function makeIcs(time){
     url?'URL:'+url:'','BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:Чтение Библии','TRIGGER:PT0S','END:VALARM','END:VEVENT','END:VCALENDAR'].filter(Boolean).join('\r\n')+'\r\n';
 }
 const A={
-  tab(t){ui.tab=t.dataset.v;ui.openDay=null;ui.confirmReset=false;if(ui.tab==='plan')ui.draft=draftFromPlan();render(true)},
+  tab(t){ui.tab=t.dataset.v;ui.openDay=null;ui.confirmReset=false;ui.showMeeting=false;if(ui.tab==='plan')ui.draft=draftFromPlan();render(true)},
   toggle(t){const k=+t.dataset.k;if(S.read.has(k))S.read.delete(k);else{S.read.add(k);mark()}touch();render()},
   vid(t){const b=+t.dataset.b;if(S.vid.has(b))S.vid.delete(b);else{S.vid.add(b);mark()}touch();render()},
   toastOk(){ui.toast=null;render()},
@@ -879,6 +918,7 @@ const A={
     setTimeout(()=>URL.revokeObjectURL(u),4000);
   },
   skipToday(){setSkip(todayStr(),true)},
+  showMeeting(){ui.showMeeting=true;render()},
   skipDay(t){setSkip(t.dataset.date,true)},
   unskip(t){setSkip(t.dataset.date,false)},
   addSkip(){const v=ui.skipDate;if(!/^\d{4}-\d\d-\d\d$/.test(v)){ui.skipMsg='Выберите дату';render();return}if(v<todayStr()){ui.skipMsg='Можно пропускать только сегодняшний и будущие дни';render();return}ui.skipMsg='';ui.skipDate='';setSkip(v,true)},
@@ -887,7 +927,7 @@ const A={
   scope(t){ui.draft.scope=t.dataset.v;render()},
   order(t){ui.draft.order=t.dataset.v;render()},
   link(t){S.link=t.dataset.v==='app'?'app':'web';touch();render()},
-  meetingMode(t){S.meetingMode=t.dataset.v;touch();render()},
+  meetingMode(t){S.meetingMode=t.dataset.v==='daily'?'daily':'weekly';touch();render()},
   save(){
     const d=ui.draft;if(!/^\d{4}-\d\d-\d\d$/.test(d.startDate))d.startDate=todayStr();
     S.plan=mkPlan(d);if(!d.keepRead){S.read=new Set();S.vid=new Set()}
