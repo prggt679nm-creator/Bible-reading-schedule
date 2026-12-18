@@ -1,5 +1,5 @@
-const V='bible-v10';
-const FILES=['./','index.html','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png'];
+const V='bible-v11';
+const FILES=['./','index.html','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png','meeting-schedule.json'];
 
 self.addEventListener('install',e=>{
   e.waitUntil(
@@ -23,24 +23,26 @@ self.addEventListener('fetch',e=>{
   const url=new URL(e.request.url);
   if(url.origin!==self.location.origin) return;
 
-  /* Навигация: сначала сеть (чтобы подтягивались обновления), при офлайне — кэш */
-  if(e.request.mode==='navigate'){
+  /* Навигация и расписание собраний: сеть сначала, кэш запасной */
+  const isNav=e.request.mode==='navigate';
+  const isSchedule=/meeting-schedule\.json$/.test(url.pathname);
+  if(isNav||isSchedule){
     e.respondWith(
       fetch(e.request).then(res=>{
         if(res&&res.ok){
           const clone=res.clone();
           caches.open(V).then(c=>{
             c.put(e.request,clone);
-            c.put('index.html',clone.clone?clone.clone():clone);
+            if(isNav)c.put('index.html',clone.clone?clone.clone():clone);
           });
         }
         return res;
-      }).catch(()=>caches.match('index.html').then(r=>r||caches.match('./')||caches.match('index.html')))
+      }).catch(()=>caches.match(isSchedule?'meeting-schedule.json':'index.html')
+        .then(r=>r||caches.match('./')))
     );
     return;
   }
 
-  /* Остальные файлы: кэш, параллельно обновление из сети */
   e.respondWith(
     caches.match(e.request).then(cached=>{
       const fetched=fetch(e.request).then(res=>{
