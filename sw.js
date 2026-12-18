@@ -1,4 +1,4 @@
-const V='bible-v9';
+const V='bible-v10';
 const FILES=['./','index.html','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png'];
 
 self.addEventListener('install',e=>{
@@ -21,20 +21,26 @@ self.addEventListener('fetch',e=>{
   if(e.request.method!=='GET') return;
 
   const url=new URL(e.request.url);
-  // Только свой origin
   if(url.origin!==self.location.origin) return;
 
-  // Навигация (открытие с иконки / адресной строки) — сначала кэш
+  /* Навигация: сначала сеть (чтобы подтягивались обновления), при офлайне — кэш */
   if(e.request.mode==='navigate'){
     e.respondWith(
-      caches.match('index.html')
-        .then(r=>r||caches.match('./')||fetch(e.request))
-        .catch(()=>caches.match('index.html'))
+      fetch(e.request).then(res=>{
+        if(res&&res.ok){
+          const clone=res.clone();
+          caches.open(V).then(c=>{
+            c.put(e.request,clone);
+            c.put('index.html',clone.clone?clone.clone():clone);
+          });
+        }
+        return res;
+      }).catch(()=>caches.match('index.html').then(r=>r||caches.match('./')||caches.match('index.html')))
     );
     return;
   }
 
-  // Остальные файлы: кэш → сеть → обновление кэша
+  /* Остальные файлы: кэш, параллельно обновление из сети */
   e.respondWith(
     caches.match(e.request).then(cached=>{
       const fetched=fetch(e.request).then(res=>{
