@@ -182,6 +182,12 @@ p{margin:0}
 .nav button[aria-current="page"] svg{transform:scale(1.08)}
 @media (min-width:700px){h1{font-size:40px}.wrap{gap:22px}.view{gap:22px}}
 @media (prefers-reduced-motion: reduce){*{transition:none!important}}
+.hd-row{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.hd-row .hd{flex:1;min-width:0;padding:0}
+.mic{flex:none;width:48px;height:48px;border-radius:50%;border:0;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;margin-top:4px}
+.mic:active{transform:scale(.94)}
+.mic.on{background:var(--carry-soft);color:var(--carry);box-shadow:0 0 0 4px color-mix(in srgb,var(--carry) 25%,transparent)}
+.mic-hint{font-size:13px;color:var(--ink-2);padding:0 6px}
 </style>
 
 <div class="wrap">
@@ -212,7 +218,7 @@ const vidDoc=b=>1001070004+b;
 const vidHref=(b,mode)=>(mode==='app'?'jwlibrary:///finder?':'https://www.jw.org/finder?')+'srcid=jwlshare&wtlocale=U&prefer=lang&docid='+vidDoc(b);
 
 /* Weekly Bible reading for Life & Ministry meeting (from Examining the Scriptures Daily / MWB). week = Monday of the week. */
-const MEETING_WEEKS=[
+let MEETING_WEEKS=[
   // 2026
   {d:'2026-01-05',r:[[23,17,20]]},
   {d:'2026-01-12',r:[[23,21,23]]},
@@ -349,43 +355,51 @@ function estVerses(k){
   return Math.max(1, Math.round(wOf(k)/28));
 }
 
+function meetSegId(k,vf,vt){return k+':'+vf+'-'+vt}
+function meetSegLabel(k,vf,vt,vMax){
+  const nm=BOOKS[bookOf(k)-1][0], ch=chOf(k);
+  if(vf===1 && vt>=vMax) return nm+' '+ch+':1—'+vt;
+  if(vf===vt) return nm+' '+ch+':'+vf;
+  return nm+' '+ch+':'+vf+'—'+vt;
+}
 function meetingPortion(dateStr, mode){
   const w=meetingWeekForPrep(dateStr);
   if(!w||!w.r) return null;
   const all=expandRefs(w.r);
   if(!all.length) return null;
   if(mode==='weekly'){
-    return {keys:all, label:'Чтение на эту неделю', rangeText:meetingLabel(all), week:w};
+    const segs=all.map(k=>{
+      const vmax=estVerses(k);
+      return {k,vFrom:1,vTo:vmax,id:meetSegId(k,1,vmax),label:meetSegLabel(k,1,vmax,vmax),full:true};
+    });
+    return {keys:all, segments:segs, label:'Чтение на эту неделю', rangeText:meetingLabel(all), week:w};
   }
   /* daily: Fri..Tue — равномерно по объёму (стихи) */
   const day=new Date(dateStr+'T12:00:00').getDay();
   const map={5:0,6:1,0:2,1:3,2:4};
   if(!(day in map)) return null;
   const idx=map[day];
-  /* развернуть в «стиховые» единицы по главам */
-  const units=[]; /* {k, vFrom, vTo, verses} */
+  const units=[];
   all.forEach(k=>{
     const v=estVerses(k);
     units.push({k, vFrom:1, vTo:v, verses:v});
   });
   const total=units.reduce((a,u)=>a+u.verses,0);
   if(!total) return null;
-  /* границы дней по кумулятивным стихам */
   const dayEnds=[];
   let acc=0;
   for(let i=0;i<5;i++){
     const target=Math.round(total*(i+1)/5);
-    dayEnds.push(Math.max(acc+1, target)); /* at least progress */
+    dayEnds.push(Math.max(acc+1, target));
     acc=dayEnds[i];
   }
-  dayEnds[4]=total; /* last day takes the rest */
+  dayEnds[4]=total;
   const starts=[0];
   for(let i=0;i<4;i++) starts.push(dayEnds[i]);
   const fromU=starts[idx], toU=dayEnds[idx];
   if(fromU>=toU && idx>0) return null;
-  /* собрать ключи и текстовый диапазон стихов */
   let cursor=0;
-  const keys=[], parts=[];
+  const keys=[], segs=[];
   units.forEach(u=>{
     const u0=cursor, u1=cursor+u.verses;
     cursor=u1;
@@ -394,16 +408,11 @@ function meetingPortion(dateStr, mode){
     keys.push(u.k);
     const vf=u.vFrom+(overlapFrom-u0);
     const vt=u.vFrom+(overlapTo-u0)-1;
-    const nm=BOOKS[bookOf(u.k)-1][0];
-    const ch=chOf(u.k);
-    if(vf===1 && vt>=u.vTo) parts.push(nm+' '+ch);
-    else if(vf===vt) parts.push(nm+' '+ch+':'+vf);
-    else parts.push(nm+' '+ch+':'+vf+'—'+vt);
+    segs.push({k:u.k,vFrom:vf,vTo:vt,id:meetSegId(u.k,vf,vt),label:meetSegLabel(u.k,vf,vt,u.vTo),full:(vf===1&&vt>=u.vTo)});
   });
-  if(!keys.length) return null;
-  /* сжать подряд идущие полные главы одного книги в диапазон */
-  const rangeText=parts.join('; ');
-  return {keys:[...new Set(keys)], label:'Чтение к собранию', rangeText, week:w};
+  if(!segs.length) return null;
+  const rangeText=segs.map(s=>s.label).join('; ');
+  return {keys:[...new Set(keys)], segments:segs, label:'Чтение к собранию', rangeText, week:w};
 }
 
 function meetingLabel(keys){
@@ -428,6 +437,38 @@ function meetingLabel(keys){
     return s;
   }).join('; ');
 }
+
+
+function applyMeetingWeeks(weeks){
+  if(!Array.isArray(weeks)||!weeks.length)return false;
+  const cleaned=weeks.filter(w=>w&&typeof w.d==='string'&&/^\d{4}-\d\d-\d\d$/.test(w.d))
+    .map(w=>({d:w.d,r:w.r==null?null:(Array.isArray(w.r)?w.r:null)}))
+    .sort((a,b)=>a.d<b.d?-1:a.d>b.d?1:0);
+  if(!cleaned.length)return false;
+  MEETING_WEEKS=cleaned;
+  return true;
+}
+async function loadMeetingSchedule(){
+  try{
+    const res=await fetch('meeting-schedule.json',{cache:'no-cache'});
+    if(!res.ok)return;
+    const data=await res.json();
+    if(applyMeetingWeeks(data.weeks||data)){
+      try{localStorage.setItem('bible-meeting-weeks',JSON.stringify(MEETING_WEEKS))}catch(e){}
+      if(typeof render==='function')render();
+    }
+  }catch(e){
+    try{
+      const cached=JSON.parse(localStorage.getItem('bible-meeting-weeks')||'null');
+      if(Array.isArray(cached))applyMeetingWeeks(cached);
+    }catch(e2){}
+  }
+}
+/* try cached schedule before first paint */
+try{
+  const cached=JSON.parse(localStorage.getItem('bible-meeting-weeks')||'null');
+  if(Array.isArray(cached)&&cached.length)applyMeetingWeeks(cached);
+}catch(e){}
 
 const bookOf=k=>Math.floor(k/1000);
 const chOf=k=>k%1000;
@@ -594,8 +635,14 @@ const PRESETS=[
   {n:'Вся Библия за 3 месяца',scope:'all',order:'canon',days:90},
   {n:'Греческие писания за 40 дней',scope:'gr',order:'canon',days:40}
 ];
-function href(k,mode){
-  const ref=pad(bookOf(k))+String(chOf(k)).padStart(3,'0')+'001';
+function href(k,mode,vFrom,vTo){
+  const b=pad(bookOf(k)), c=String(chOf(k)).padStart(3,'0');
+  const vf=String(vFrom||1).padStart(3,'0');
+  let ref=b+c+vf;
+  if(vTo!=null && vTo!==(vFrom||1)){
+    const vt=String(vTo).padStart(3,'0');
+    ref+='-'+b+c+vt;
+  }
   const q='wtlocale=U&pub=nwtsty&bible='+ref;
   return mode==='app'?'jwlibrary:///finder?'+q:'https://www.jw.org/finder?'+q;
 }
@@ -609,14 +656,14 @@ function validSaved(o){
   const p=o&&o.plan;
   return !!(p&&SCOPE_RANGE[p.scope]&&(p.order==='canon'||p.order==='chrono')&&typeof p.pace==='number'&&p.pace>0&&/^\d{4}-\d\d-\d\d$/.test(p.startDate)&&typeof p.startKey==='number'&&Array.isArray(o.read));
 }
-function adopt(o){const rd=new Set(o.read.filter(Number.isFinite)),mp=migratePlan(o.plan,rd,todayStr());return {savedAt:o.savedAt||0,isDefault:false,vid:new Set((Array.isArray(o.vid)?o.vid:[]).filter(Number.isFinite)),log:new Set((Array.isArray(o.log)?o.log:[]).filter(x=>/^\d{4}-\d\d-\d\d$/.test(x))),badges:(o.badges&&typeof o.badges==='object')?Object.assign({},o.badges):{},plan:Object.assign({},mp,{skips:[...new Set((Array.isArray(mp.skips)?mp.skips:[]).filter(s=>/^\d{4}-\d\d-\d\d$/.test(s)))].sort()}),read:rd,link:'app',meetingMode:(o.meetingMode==='daily')?'daily':'weekly'}}
+function adopt(o){const rd=new Set(o.read.filter(Number.isFinite)),mp=migratePlan(o.plan,rd,todayStr());return {savedAt:o.savedAt||0,isDefault:false,vid:new Set((Array.isArray(o.vid)?o.vid:[]).filter(Number.isFinite)),log:new Set((Array.isArray(o.log)?o.log:[]).filter(x=>/^\d{4}-\d\d-\d\d$/.test(x))),badges:(o.badges&&typeof o.badges==='object')?Object.assign({},o.badges):{},plan:Object.assign({},mp,{skips:[...new Set((Array.isArray(mp.skips)?mp.skips:[]).filter(s=>/^\d{4}-\d\d-\d\d$/.test(s)))].sort()}),read:rd,meetRead:new Set((Array.isArray(o.meetRead)?o.meetRead:[]).filter(x=>typeof x==='string')),link:'app',meetingMode:(o.meetingMode==='daily')?'daily':'weekly'}}
 function defaultState(){
-  return {savedAt:0,isDefault:true,read:new Set(),vid:new Set(),log:new Set(),badges:{},link:'app',meetingMode:'weekly',
+  return {savedAt:0,isDefault:true,read:new Set(),meetRead:new Set(),vid:new Set(),log:new Set(),badges:{},link:'app',meetingMode:'weekly',
     plan:mkPlan({scope:'all',order:'canon',days:365,stretch:false,startDate:todayStr(),startKey:key(1,1)})};
 }
 let S=(function(){const o=lsGet();return validSaved(o)?adopt(o):defaultState()})();
 if(!S.isDefault)lsSet(ser());
-function ser(){return {v:2,savedAt:S.savedAt,plan:S.plan,read:[...S.read].sort((a,b)=>a-b),vid:[...S.vid].sort((a,b)=>a-b),log:[...S.log].sort(),badges:S.badges,link:'app',meetingMode:S.meetingMode==='daily'?'daily':'weekly'}}
+function ser(){return {v:2,savedAt:S.savedAt,plan:S.plan,read:[...S.read].sort((a,b)=>a-b),meetRead:[...S.meetRead].sort(),vid:[...S.vid].sort((a,b)=>a-b),log:[...S.log].sort(),badges:S.badges,link:'app',meetingMode:S.meetingMode==='daily'?'daily':'weekly'}}
 const remote={doc:null,timer:null,busy:false,dirty:false,on:false};
 function touch(){S.savedAt=Date.now();S.isDefault=false;lsSet(ser());scheduleRemote()}
 function scheduleRemote(){if(!remote.doc)return;clearTimeout(remote.timer);remote.timer=setTimeout(flush,900)}
@@ -644,7 +691,11 @@ async function initRemote(){
 }
 
 /* ---------- UI state ---------- */
-const ui={tab:'today',ahead:0,showAllCarried:false,openDay:null,draft:null,confirmReset:false,day:todayStr(),skipDate:'',skipMsg:'',toast:null,showBadges:false,showMeeting:false,remTime:(function(){try{return localStorage.getItem('bible-rem-time')||'20:00'}catch(e){return '20:00'}})()};
+const ui={tab:'today',ahead:0,showAllCarried:false,openDay:null,draft:null,confirmReset:false,day:todayStr(),skipDate:'',skipMsg:'',toast:null,showBadges:false,showMeeting:false,importMsg:'',importOk:false,voiceOn:false,voiceMsg:'',remTime:(function(){try{return localStorage.getItem('bible-rem-time')||'20:00'}catch(e){return '20:00'}})()};
+const voiceSupported=!!(window.SpeechRecognition||window.webkitSpeechRecognition);
+let voiceRec=null;
+function voiceEnabled(){try{return localStorage.getItem('bible-voice')==='1'}catch(e){return false}}
+function setVoiceEnabled(on){try{localStorage.setItem('bible-voice',on?'1':'0')}catch(e){}}
 const ICON_CHECK='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
 const ICON_GO='<svg class="go" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8"/></svg>';
 
@@ -653,6 +704,13 @@ function chRow(k,tag){
   return '<div class="ch'+(done?' is-done':'')+'">'+
     '<button class="ck" data-a="toggle" data-k="'+k+'" aria-pressed="'+done+'" aria-label="'+(done?'Снять отметку: ':'Отметить прочитанным: ')+t+'"><i>'+ICON_CHECK+'</i></button>'+
     '<a class="nm" href="'+href(k,'app')+'" target="_blank" rel="noopener"><span class="t">'+t+'</span>'+(tag?'<span class="tag">'+tag+'</span>':'')+'</a>'+ICON_GO+'</div>';
+}
+function meetRow(seg){
+  if(!S.meetRead)S.meetRead=new Set();
+  const done=S.meetRead.has(seg.id), t=seg.label;
+  return '<div class="ch'+(done?' is-done':'')+'">'+
+    '<button class="ck" data-a="toggleMeet" data-id="'+seg.id+'" aria-pressed="'+done+'" aria-label="'+(done?'Снять отметку: ':'Отметить прочитанным: ')+t+'"><i>'+ICON_CHECK+'</i></button>'+
+    '<a class="nm" href="'+href(seg.k,'app',seg.vFrom,seg.vTo)+'" target="_blank" rel="noopener"><span class="t">'+t+'</span><span class="tag">к собранию</span></a>'+ICON_GO+'</div>';
 }
 
 /* ---------- Today ---------- */
@@ -722,11 +780,127 @@ function shelf(m){
   }return '<div class="spines" aria-hidden="true">'+h+'</div>'};
   return '<div class="shelf"><div><div class="lbl">Еврейские писания</div>'+mk(1,39)+'</div><div><div class="lbl">Греческие писания</div>'+mk(40,66)+'</div></div>';
 }
+
+/* ---------- Voice commands ---------- */
+const VOICE_BOOKS=(function(){
+  const m={};
+  BOOKS.forEach((b,i)=>{
+    const n=b[0].toLowerCase();
+    m[n]=i+1;
+    m[n.replace(/^1 /,'1-е ').replace(/^2 /,'2-е ').replace(/^3 /,'3-е ')]=i+1;
+  });
+  // aliases
+  [['бытие','бытия'],['исход','исхода'],['псалмы','псалом','псалтирь'],['притчи','притча'],['матфея','матфей','матфею'],
+   ['марка','марк'],['луки','лука'],['иоанна','иоанн'],['деяния','деяний'],['римлянам','римляне'],
+   ['исаия','исайя','исаии'],['иеремия','иеремии'],['иезекииль','иезекииля'],['даниил','даниила'],
+   ['откровение','апокалипсис']].forEach(arr=>{
+    const id=BOOKS.findIndex(b=>b[0].toLowerCase()===arr[0]||b[0].toLowerCase().includes(arr[0]));
+    if(id>=0)arr.forEach(a=>{m[a]=id+1});
+  });
+  return m;
+})();
+const RU_NUM={ноль:0,один:1,одна:1,два:2,две:2,три:3,четыре:4,пять:5,шесть:6,семь:7,восемь:8,девять:9,десять:10,
+  одиннадцать:11,двенадцать:12,тринадцать:13,четырнадцать:14,пятнадцать:15,шестнадцать:16,семнадцать:17,восемнадцать:18,девятнадцать:19,
+  двадцать:20,тридцать:30,сорок:40,пятьдесят:50,шестьдесят:60,семьдесят:70,восемьдесят:80,девяносто:90,сто:100,полтора:1};
+function parseRuNum(s){
+  s=(s||'').toLowerCase().replace(/ё/g,'е').trim();
+  if(/^\d+$/.test(s))return +s;
+  if(RU_NUM[s]!=null)return RU_NUM[s];
+  const parts=s.split(/[\s-]+/).filter(Boolean);
+  let n=0;
+  for(const p of parts){if(RU_NUM[p]!=null)n+=RU_NUM[p];else if(/^\d+$/.test(p))n+=+p}
+  return n||null;
+}
+function voiceFeedback(msg){ui.voiceMsg=msg;render()}
+function handleVoiceText(raw){
+  const t=(raw||'').toLowerCase().replace(/ё/g,'е').replace(/[.,!?]/g,' ').replace(/\s+/g,' ').trim();
+  if(!t){voiceFeedback('Не расслышал');return}
+  // mark done
+  if(/\b(готово|отметь|отметить|прочитано|прочитал|сделано|всё|все)\b/.test(t)){
+    const m=model();
+    const mm=S.meetingMode==='daily'?'daily':'weekly';
+    let meet=null;
+    if(mm==='daily')meet=meetingPortion(m.t,'daily');
+    else if(mm==='weekly'&&(m.skipped||ui.showMeeting))meet=meetingPortion(m.t,'weekly');
+    if(meet&&meet.segments&&meet.segments.length){
+      if(!S.meetRead)S.meetRead=new Set();
+      meet.segments.forEach(s=>S.meetRead.add(s.id));
+      mark();touch();voiceFeedback('Отмечено к собранию');return;
+    }
+    const ks=m.carried.concat(m.own,m.extra).filter(k=>!S.read.has(k));
+    if(ks.length){ks.forEach(k=>S.read.add(k));markVids(ks);mark();touch();voiceFeedback('Отмечено');return}
+    voiceFeedback('Нечего отмечать');return;
+  }
+  // meeting
+  if(/\b(собрани|встречу|подготовк)\b/.test(t)){
+    ui.showMeeting=true;ui.tab='today';voiceFeedback('Чтение к собранию');return;
+  }
+  // tabs
+  if(/\b(график|расписание)\b/.test(t)){ui.tab='sched';voiceFeedback('График');return}
+  if(/\b(план|настройк)\b/.test(t)){ui.tab='plan';ui.draft=draftFromPlan();voiceFeedback('План');return}
+  if(/\b(сегодня|главн)\b/.test(t)){ui.tab='today';voiceFeedback('Сегодня');return}
+  // book + chapter: "иезекииль 10" / "открой исаия 5"
+  let bookId=null, chNum=null;
+  const words=t.split(' ');
+  for(let i=0;i<words.length;i++){
+    // try multi-word book names
+    for(let len=3;len>=1;len--){
+      const phrase=words.slice(i,i+len).join(' ');
+      if(VOICE_BOOKS[phrase]){bookId=VOICE_BOOKS[phrase];
+        const rest=words.slice(i+len).join(' ');
+        const numMatch=rest.match(/(\d+|[а-я]+)/);
+        if(numMatch)chNum=parseRuNum(numMatch[1]);
+        break;
+      }
+    }
+    if(bookId)break;
+  }
+  if(bookId){
+    const maxCh=BOOKS[bookId-1][1];
+    const ch=Math.min(Math.max(1,chNum||1),maxCh);
+    const k=key(bookId,ch);
+    const url=href(k,'app');
+    voiceFeedback(BOOKS[bookId-1][0]+' '+ch);
+    try{window.open(url,'_blank')}catch(e){location.href=url}
+    return;
+  }
+  voiceFeedback('Команда: «'+raw+'»');
+}
+function startVoice(){
+  if(!voiceSupported){voiceFeedback('Голос недоступен в этом браузере');return}
+  const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+  try{if(voiceRec){voiceRec.abort()}}catch(e){}
+  voiceRec=new SR();
+  voiceRec.lang='ru-RU';
+  voiceRec.interimResults=false;
+  voiceRec.maxAlternatives=1;
+  ui.voiceOn=true;ui.voiceMsg='Слушаю…';render();
+  voiceRec.onresult=e=>{
+    const said=e.results[0]&&e.results[0][0]?e.results[0][0].transcript:'';
+    ui.voiceOn=false;
+    handleVoiceText(said);
+  };
+  voiceRec.onerror=e=>{
+    ui.voiceOn=false;
+    voiceFeedback(e.error==='not-allowed'?'Нет доступа к микрофону':'Не удалось распознать');
+  };
+  voiceRec.onend=()=>{ui.voiceOn=false;if(ui.tab==='today')render()};
+  try{voiceRec.start()}catch(e){ui.voiceOn=false;voiceFeedback('Не удалось запустить');render()}
+}
+
 function todayView(){
   const m=model(),P=m.P,D=m.D;
   const d=new Date();
   const complete=m.readCount===D.R.length;
-  let h='<header class="hd"><div class="eyebrow">'+fmtD(m.t,{weekday:'long'})+'</div><h1>'+fmtD(m.t,{day:'numeric',month:'long'})+'</h1><p class="planline">'+planName(P)+(m.skipped?' · подготовка к встрече':m.dd>=0&&m.dd<D.totalDays?' · день '+(m.dd+1)+' из '+D.totalDays:'')+'</p></header>';
+  const showMic=voiceEnabled()&&voiceSupported;
+  let h='';
+  if(showMic){
+    h+='<div class="hd-row"><header class="hd"><div class="eyebrow">'+fmtD(m.t,{weekday:'long'})+'</div><h1>'+fmtD(m.t,{day:'numeric',month:'long'})+'</h1><p class="planline">'+planName(P)+(m.skipped?' · подготовка к встрече':m.dd>=0&&m.dd<D.totalDays?' · день '+(m.dd+1)+' из '+D.totalDays:'')+'</p></header>';
+    h+='<button class="mic'+(ui.voiceOn?' on':'')+'" data-a="voice" aria-label="Голосовая команда" title="Голосовая команда"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V6a3 3 0 0 1 3-3z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v3M8 21h8"/></svg></button></div>';
+    if(ui.voiceMsg)h+='<p class="mic-hint">'+ui.voiceMsg+'</p>';
+  }else{
+    h+='<header class="hd"><div class="eyebrow">'+fmtD(m.t,{weekday:'long'})+'</div><h1>'+fmtD(m.t,{day:'numeric',month:'long'})+'</h1><p class="planline">'+planName(P)+(m.skipped?' · подготовка к встрече':m.dd>=0&&m.dd<D.totalDays?' · день '+(m.dd+1)+' из '+D.totalDays:'')+'</p></header>';
+  }
   h+=toastHtml();
   if(m.dd<0){
     h+='<div class="note"><p><b>План начнётся '+fmtD(P.startDate,{day:'numeric',month:'long'})+'.</b> Ниже чтение первого дня, его можно прочитать заранее.</p><div class="row"><button class="btn pri" data-a="startNow">Начать сегодня</button></div></div>';
@@ -742,13 +916,14 @@ function todayView(){
   }else if(mm==='weekly' && (m.skipped || ui.showMeeting)){
     meet=meetingPortion(m.t,'weekly');
   }
-  if(meet&&meet.keys.length){
-    const rowsM=meet.keys.map(k=>rowsFor(k,'к собранию'));
-    const range=meet.rangeText||meetingLabel(meet.keys);
-    h+='<section class="card" aria-label="Чтение к собранию"><div class="cardhd"><h2>'+meet.label+'</h2></div>'+
-      (range?'<p class="small" style="padding:0 20px 8px;font-weight:600">'+range+'</p>':'')+
+  if(meet&&(meet.segments||meet.keys).length){
+    const segs=meet.segments||meet.keys.map(k=>({k,vFrom:1,vTo:estVerses(k),id:meetSegId(k,1,estVerses(k)),label:title(k)}));
+    const rowsM=segs.map(meetRow);
+    const unreadM=segs.filter(s=>!(S.meetRead&&S.meetRead.has(s.id))).length;
+    h+='<section class="card" aria-label="Чтение к собранию"><div class="cardhd"><h2>'+meet.label+'</h2><span class="muted small">'+segs.length+'</span></div>'+
       rowsM.join('')+
-      '<div class="foot"><p class="small muted">Из расписания рабочей тетради. Отметьте прочитанное — день засчитается.</p></div></section>';
+      '<div class="foot">'+(unreadM?'<button class="btn pri" data-a="allMeet">Отметить прочитанным</button>':'<span class="tag ok">Всё прочитано</span>')+
+      '<p class="small muted" style="width:100%;margin:0">Порция на сегодня. Отметка не меняет личный график.</p></div></section>';
   }
   const th=Math.max(6,Math.ceil(D.avg)*2);
   if(!complete&&m.carried.length>th){
@@ -852,6 +1027,13 @@ function planView(){
   h+='<section class="card pad stack"><h2>Подготовка к собранию</h2><p class="small muted">Чтение Библии из рабочей тетради «Наша христианская жизнь и служение». Не влияет на ваш личный график.</p>'+
     seg('meetingMode',mm,[['weekly','1 раз в неделю'],['daily','По частям пт–вт']])+
     '<p class="small muted">«1 раз в неделю» — кнопка «готовлюсь к встрече» показывает главы недели. «По частям» — с пятницы по вторник на «Сегодня» появляется порция (с указанием стихов).</p></section>';
+  h+='<section class="card pad stack"><h2>Голосовое управление</h2>';
+  if(!voiceSupported){
+    h+='<p class="small muted">В этом браузере распознавание речи недоступно. На Android откройте приложение в Chrome.</p></section>';
+  }else{
+    h+='<label class="chk"><input id="f-voice" type="checkbox"'+(voiceEnabled()?' checked':'')+'><span>Включить голосовые команды<br><span class="small muted">На «Сегодня» появится кнопка микрофона. Скажите: «готово», «собрание», «график» или название книги и главу.</span></span></label></section>';
+  }
+
   h+='<section class="card pad stack"><div class="fld"><span class="lab">Быстрый выбор</span><div class="presets">'+
     PRESETS.map((p,i)=>'<button class="pre" data-a="preset" data-i="'+i+'" aria-pressed="'+(p.scope===d.scope&&p.order===d.order&&p.days===d.days)+'">'+p.n+'</button>').join('')+'</div></div>'+
     '<div class="fld"><span class="lab">Что читать</span>'+seg('scope',d.scope,[['all','Вся Библия'],['heb','Еврейские'],['gr','Греческие']])+'</div>'+
@@ -872,6 +1054,9 @@ function planView(){
 
 
   h+='<section class="card pad stack"><h2>Данные</h2><p class="small muted">'+(remote.on?'Прогресс сохраняется в вашей учётной записи и доступен на других устройствах.':'Прогресс хранится только на этом устройстве.')+'</p>'+
+    '<p class="small muted">Резервная копия сохраняет план, отметки, серию и настройки — удобно при смене телефона.</p>'+
+    '<div class="row"><button class="btn" data-a="exportBackup">Скачать копию</button><button class="btn" data-a="importBackup">Восстановить</button><input id="f-import" type="file" accept="application/json,.json" hidden></div>'+
+    (ui.importMsg?'<p class="small" style="color:'+(ui.importOk?'var(--accent)':'var(--carry)')+'">'+ui.importMsg+'</p>':'')+
     (ui.confirmReset?'<div class="row"><button class="btn warn" data-a="resetDo">Да, снять все отметки</button><button class="btn" data-a="resetNo">Отмена</button></div>':'<div class="row"><button class="btn" data-a="resetAsk">Снять все отметки о прочитанном</button></div>')+'</section>';
   return h;
 }
@@ -900,8 +1085,27 @@ function makeIcs(time){
     url?'URL:'+url:'','BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:Чтение Библии','TRIGGER:PT0S','END:VALARM','END:VEVENT','END:VCALENDAR'].filter(Boolean).join('\r\n')+'\r\n';
 }
 const A={
-  tab(t){ui.tab=t.dataset.v;ui.openDay=null;ui.confirmReset=false;ui.showMeeting=false;if(ui.tab==='plan')ui.draft=draftFromPlan();render(true)},
+  tab(t){ui.tab=t.dataset.v;ui.openDay=null;ui.confirmReset=false;ui.showMeeting=false;ui.voiceMsg='';if(ui.tab==='plan')ui.draft=draftFromPlan();render(true)},
+  voice(){startVoice()},
   toggle(t){const k=+t.dataset.k;if(S.read.has(k))S.read.delete(k);else{S.read.add(k);mark()}touch();render()},
+  toggleMeet(t){
+    if(!S.meetRead)S.meetRead=new Set();
+    const id=t.dataset.id;
+    if(S.meetRead.has(id))S.meetRead.delete(id);
+    else{S.meetRead.add(id);mark()}
+    touch();render();
+  },
+  allMeet(){
+    if(!S.meetRead)S.meetRead=new Set();
+    const m=model(), mm=S.meetingMode==='daily'?'daily':'weekly';
+    let meet=null;
+    if(mm==='daily')meet=meetingPortion(m.t,'daily');
+    else if(mm==='weekly')meet=meetingPortion(m.t,'weekly');
+    const segs=(meet&&meet.segments)||[];
+    segs.forEach(s=>S.meetRead.add(s.id));
+    if(segs.length)mark();
+    touch();render();
+  },
   vid(t){const b=+t.dataset.b;if(S.vid.has(b))S.vid.delete(b);else{S.vid.add(b);mark()}touch();render()},
   toastOk(){ui.toast=null;render()},
   badges(){ui.showBadges=!ui.showBadges;render()},
@@ -933,6 +1137,26 @@ const A={
     S.plan=mkPlan(d);if(!d.keepRead){S.read=new Set();S.vid=new Set()}
     ui.ahead=0;ui.showAllCarried=false;ui.openDay=null;touch();ui.tab='today';render(true);
   },
+  exportBackup(){
+    const blob=new Blob([JSON.stringify(ser(),null,2)],{type:'application/json'});
+    const u=URL.createObjectURL(blob);const a=document.createElement('a');
+    a.href=u;a.download='bible-reading-backup-'+todayStr()+'.json';document.body.appendChild(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(u),2000);
+  },
+  importBackup(){const inp=$('#f-import');if(!inp)return;inp.value='';inp.onchange=()=>{
+    const f=inp.files&&inp.files[0];if(!f)return;
+    const reader=new FileReader();
+    reader.onload=()=>{
+      try{
+        const o=JSON.parse(reader.result);
+        if(!o||!o.plan||!Array.isArray(o.read)){ui.importMsg='Файл не похож на копию прогресса';ui.importOk=false;render();return}
+        S=adopt(o);S.link='app';
+        if(S.meetingMode!=='daily')S.meetingMode='weekly';
+        touch();ui.importMsg='Прогресс восстановлен';ui.importOk=true;ui.tab='today';render(true);
+      }catch(e){ui.importMsg='Не удалось прочитать файл';ui.importOk=false;render()}
+    };
+    reader.readAsText(f);
+  };inp.click()},
   resetAsk(){ui.confirmReset=true;render()},
   resetNo(){ui.confirmReset=false;render()},
   resetDo(){S.read=new Set();S.vid=new Set();ui.confirmReset=false;touch();render()}
@@ -954,6 +1178,7 @@ document.addEventListener('change',e=>{
   else if(t.id==='f-keep'){ui.draft.keepRead=t.checked}
   else if(t.id==='f-rem'){if(t.value)ui.remTime=t.value}
   else if(t.id==='f-skip'){ui.skipDate=t.value;ui.skipMsg=''}
+  else if(t.id==='f-voice'){setVoiceEnabled(t.checked);render()}
 });
 document.addEventListener('visibilitychange',()=>{
   if(!document.hidden&&todayStr()!==ui.day){ui.day=todayStr();ui.ahead=0;if(ui.tab!=='plan')render()}
@@ -961,6 +1186,7 @@ document.addEventListener('visibilitychange',()=>{
 render(true);
 initRemote();
 
+loadMeetingSchedule();
 if('serviceWorker' in navigator&&location.protocol.startsWith('http'))addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 </script>
 
