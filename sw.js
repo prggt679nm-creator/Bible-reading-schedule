@@ -1,4 +1,4 @@
-const V='bible-v11';
+const V='bible-v12';
 const FILES=['./','index.html','manifest.webmanifest','icon-180.png','icon-192.png','icon-512.png','meeting-schedule.json'];
 
 self.addEventListener('install',e=>{
@@ -23,7 +23,6 @@ self.addEventListener('fetch',e=>{
   const url=new URL(e.request.url);
   if(url.origin!==self.location.origin) return;
 
-  /* Навигация и расписание собраний: сеть сначала, кэш запасной */
   const isNav=e.request.mode==='navigate';
   const isSchedule=/meeting-schedule\.json$/.test(url.pathname);
   if(isNav||isSchedule){
